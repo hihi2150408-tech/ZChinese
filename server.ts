@@ -31,18 +31,23 @@ async function startServer() {
     res.json({ ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY) });
   });
 
-  // Deep AI Chinese Pronunciation Analysis (Audio + Text Phonetic Breakdown)
+  // Hybrid Acoustic DSP + Multimodal AI CAPT Analysis (Gemini 2.5 Flash Audio)
   app.post("/api/ai/pronunciation-analysis", async (req, res) => {
     try {
       const {
         hanzi,
         pinyin,
+        originalPinyin,
+        expectedPinyinAfterSandhi,
+        sandhiRules,
         meaning,
         errorGroup,
         studentName,
         spokenTranscript,
         audioBase64,
         audioMimeType,
+        telemetry,
+        nativeF0,
         currentScores,
       } = req.body ?? {};
 
@@ -53,32 +58,77 @@ async function startServer() {
 
       const ai = getGeminiClient();
 
+      const targetOriginalPinyin =
+        typeof originalPinyin === "string" && originalPinyin.trim()
+          ? originalPinyin.trim()
+          : typeof pinyin === "string"
+            ? pinyin.trim()
+            : "";
+
+      const targetSandhiPinyin =
+        typeof expectedPinyinAfterSandhi === "string" &&
+        expectedPinyinAfterSandhi.trim()
+          ? expectedPinyinAfterSandhi.trim()
+          : targetOriginalPinyin;
+
       const groupGuide: Record<string, string> = {
-        g1: "Nhóm 1: Âm quặt lưỡi & đầu lưỡi trước (zh, ch, sh, r ↔ z, c, s) — chú trọng vị trí uốn đầu lưỡi sát ngạc cứng và điểm GOP thanh mẫu.",
-        g2: "Nhóm 2: Âm bật hơi & không bật hơi (p, t, k, q, ch, c ↔ b, d, g, j, zh, z) — chú trọng thời gian bật hơi VOT (Voice Onset Time) và lực đẩy luồng khí.",
-        g3: "Nhóm 3: Vận mẫu tròn môi ü (yu, j/q/x+u) & vần mũi cuối (-n ↔ -ng) — chú trọng formant F1/F2, độ tròn môi và vị trí đóng lưỡi cuối âm tiết.",
-        g4: "Nhóm 4: Thanh điệu (55, 35, 214, 51) & biến điệu (T3+T3, 一, 不) — chú trọng đường cong cao độ F0 chuẩn hóa thang 5 bậc Chao T-value và đối sánh DDTW.",
+        g1: "Nhóm 1 (g1): Âm quặt lưỡi & đầu lưỡi trước (zh, ch, sh, r ↔ z, c, s) — chú trọng độ cong đầu lưỡi và Spectral Centroid (zh/ch/sh ~ 2500–4500 Hz vs z/c/s ~ 5500–8000 Hz).",
+        g2: "Nhóm 2 (g2): Âm bật hơi & không bật hơi (p, t, k, q, ch, c ↔ b, d, g, j, zh, z) — chú trọng thời gian bật hơi VOT (âm bật hơi yêu cầu VOT ≥ 35–60 ms).",
+        g3: "Nhóm 3 (g3): Vận mẫu tròn môi ü (yu, j/q/x+u) & phụ âm mũi cuối (-n ↔ -ng) — chú trọng độ tròn môi không bẹt sang i/u và độ vang cuống lưỡi -ng.",
+        g4: "Nhóm 4 (g4): Thanh điệu 1–4 (55, 35, 214, 51) & Biến điệu (3+3→2+3, nửa thanh 3 [21], 不→bú, 一→yí/yì) — đối chiếu đường cong cao độ F0 thang 5 bậc Chao T-value và điểm DDTW.",
       };
 
-      const systemInstruction = `Bạn là Tiến sĩ Ngữ âm học Tiếng Trung (chuyên sâu về giao thoa ngôn ngữ Việt - Trung cho đề tài nghiên cứu khoa học Z-Chinese tại đại học).
-Nhiệm vụ: Phân tích CỰC KỲ KỸ LƯỠNG lỗi phát âm tiếng Trung của sinh viên người Việt Nam theo 4 trụ cột âm học:
-1) Thanh mẫu (Initials & GOP)
-2) Vận mẫu (Finals & Formant khẩu hình)
-3) Thanh điệu & Biến điệu (Tone contour F0 theo thang 5 bậc Triệu Nguyên Nhậm: 55, 35, 214, 51)
-4) Độ lưu loát & Bật hơi (Fluency & VOT ms).
+      const systemInstruction = `Bạn là chuyên gia ngữ âm học tiếng Hán (CAPT Phonetician) chấm phát âm cho sinh viên Việt Nam (dự án NCKH Đại học Thủ Dầu Một — Z-Chinese).
+Nhiệm vụ bắt buộc:
+1. Nghe TRỰC TIẾP file âm thanh WAV 16 kHz Mono (nếu có kèm theo) và đối chiếu chéo với các chỉ số vật lý đã đo bằng DSP (SNR dB, VOT ms, Spectral Centroid Hz, đường cong F0 Chao 5 bậc, điểm DDTW, cờ lỗi aspiration_deficit / flat_tongue_error).
+2. KHÔNG chấm bằng cơ chế nhận diện tự sửa lỗi ngữ cảnh của ASR thông thường. Hãy ghi lại ĐÚNG những gì tai bạn thực sự nghe thấy ở trường heard_hanzi và heard_pinyin (kể cả lỗi sai phát âm).
+3. Đối chiếu với Pinyin chuẩn SAU BIẾN ĐIỆU (expected_pinyin_after_sandhi) để KHÔNG chấm oan sinh viên đọc đúng biến điệu (3+3→2+3, nửa thanh 3 [21], 不→bú, 一→yí/yì).
+4. CẤM CHẤM NƯƠNG TAY:
+   - Nếu sinh viên đọc sai từ/thiếu âm tiết, đọc sai thanh điệu (thanh 4 nghe như dấu nặng tiếng Việt, thanh 1 tụt giọng, quên biến điệu 3+3), phẳng lưỡi zh→z (đặc biệt khi có cờ flat_tongue_error hoặc centroid > 5200 Hz), thiếu bật hơi p→b / q→j (đặc biệt khi có cờ aspiration_deficit hoặc VOT < 35 ms), bẹt môi ü→i/u, nhầm -n/-ng: BẮT BUỘC trừ điểm mạnh (< 60) ở đúng thành phần sai (initial, final, hoặc tone) và gắn status = "red".
+   - Nếu trong file âm thanh KHÔNG nghe thấy tiếng người đọc đúng câu tiếng Trung mục tiêu (nói tiếng Việt, im lặng, đọc nhầm sang câu khác, chỉ có tạp âm): bắt buộc đặt is_valid_speech = false, overall_score <= 25, các sub_scores <= 25 và nêu rõ thực tế nghe được trong heard_hanzi / heard_pinyin.
+5. Công thức điểm tổng hợp bắt buộc: overall_score = Math.round(0.30 * initial + 0.25 * final + 0.30 * tone + 0.15 * fluency).
+6. Mọi nhận xét (short_note, articulatory_diagnosis_vi) phải viết bằng tiếng Việt học thuật rõ ràng, đi thẳng vào nguyên nhân giao thoa Việt–Trung và 3 bước sửa khẩu hình lưỡi / môi-VOT / thanh điệu thang 5 bậc.`;
 
-Hãy trả về JSON đúng schema được yêu cầu, văn phong học thuật dễ hiểu, thiết thực bằng tiếng Việt (kèm chữ Hán và Pinyin chính xác). Nếu có file âm thanh kèm theo, hãy nghe kỹ giọng đọc thực tế của sinh viên để chấm điểm công tâm; nếu sinh viên chưa đọc hoặc âm thanh im lặng, hãy nêu rõ và chấm điểm thấp tương ứng.`;
+      const telemetryBlock =
+        telemetry && typeof telemetry === "object"
+          ? JSON.stringify(
+              {
+                snr_db: telemetry.snr_db,
+                duration_sec: telemetry.duration_sec,
+                vot_ms: telemetry.vot_ms,
+                spectral_centroid_hz: telemetry.spectral_centroid_hz,
+                speaking_rate_sps: telemetry.speaking_rate_sps,
+                pause_ratio: telemetry.pause_ratio,
+                student_f0_chao_5level: telemetry.student_f0_chao_5level,
+                native_f0_chao_5level: telemetry.native_f0_chao_5level,
+                ddtw_tone_score: telemetry.ddtw_tone_score,
+                acoustic_flags: telemetry.acoustic_flags,
+              },
+              null,
+              2
+            )
+          : "Không có dữ liệu thu âm Micro trực tiếp (chế độ phân tích hồ sơ học thuật cho giảng viên).";
 
-      const promptText = `Thông tin bài luyện phát âm:
-- Sinh viên: ${typeof studentName === "string" ? studentName : "Sinh viên ngôn ngữ Trung"}
-- Câu/Từ mẫu (Hán tự): ${hanzi.trim()}
-- Pinyin chuẩn: ${typeof pinyin === "string" ? pinyin : ""}
+      const sandhiRulesText =
+        Array.isArray(sandhiRules) && sandhiRules.length > 0
+          ? sandhiRules.join("; ")
+          : "Không có biến điệu đặc biệt.";
+
+      const promptText = `HỒ SƠ BÀI CHẤM PHÁT ÂM CAPT:
+- Sinh viên: ${typeof studentName === "string" ? studentName : "Sinh viên Ngôn ngữ Trung"}
+- Câu/Từ chữ Hán mục tiêu: ${hanzi.trim()}
+- Pinyin gốc: ${targetOriginalPinyin}
+- Pinyin chuẩn SAU BIẾN ĐIỆU (dùng để đối chiếu chấm): ${targetSandhiPinyin}
+- Quy tắc biến điệu đã áp dụng: ${sandhiRulesText}
 - Nghĩa tiếng Việt: ${typeof meaning === "string" ? meaning : ""}
-- Nhóm lỗi mục tiêu: ${groupGuide[String(errorGroup)] || "Tổng hợp 4 nhóm lỗi phát âm Việt - Trung"}
-- Bản ghi nhận dạng lời nói / ghi chú thực hành: ${typeof spokenTranscript === "string" && spokenTranscript.trim() ? spokenTranscript.trim() : "Phân tích theo bản thu âm và hồ sơ âm học hiện tại"}
-${currentScores ? `- Điểm hiện tại từ lần chấm trước: Tổng ${currentScores.overall}, Thanh điệu ${currentScores.tone}, Lưu loát ${currentScores.fluency}, Chính xác ${currentScores.accuracy}` : ""}
+- Nhóm lỗi trọng tâm: ${groupGuide[String(errorGroup)] || "Tổng hợp 4 nhóm lỗi Việt–Trung"}
+- Đường cong F0 mẫu bản ngữ (Chao 5 bậc): ${JSON.stringify(Array.isArray(nativeF0) ? nativeF0 : [])}
+- Bộ chỉ số vật lý đo thật từ Client-side DSP (Web Audio API):
+${telemetryBlock}
+${typeof spokenTranscript === "string" && spokenTranscript.trim() ? `- Ghi chú bài nộp hiện tại: ${spokenTranscript.trim()}` : ""}
+${currentScores ? `- Điểm hiện tại từ hồ sơ: Tổng ${currentScores.overall}, Thanh điệu ${currentScores.tone}, Lưu loát ${currentScores.fluency}, Chính xác ${currentScores.accuracy}` : ""}
 
-Hãy phân tích sâu lỗi sai cụ thể trên từng âm tiết (syllables), ước lượng đường cong F0 của sinh viên gồm đúng 6 điểm số thực từ 1.0 đến 5.0 (studentF0), điểm mạnh (strengths), điểm yếu cần khắc phục (weaknesses), hướng dẫn khẩu hình lưỡi/môi chi tiết (articulationTip) và 2 bài tập bổ trợ cá nhân hóa (practiceDrills).`;
+Hãy trả về đúng JSON theo schema bắt buộc với đầy đủ đánh giá từng âm tiết (syllables) và chẩn đoán cấu âm tiếng Việt 3 bước (articulatory_diagnosis_vi).`;
 
       const inputBlocks: Array<
         | { type: "audio"; mime_type: string; data: string }
@@ -91,85 +141,152 @@ Hãy phân tích sâu lỗi sai cụ thể trên từng âm tiết (syllables), 
           mime_type:
             typeof audioMimeType === "string" && audioMimeType.startsWith("audio/")
               ? audioMimeType
-              : "audio/webm",
+              : "audio/wav",
           data: audioBase64,
         });
       }
       inputBlocks.push({ type: "text", text: promptText });
 
+      const responseSchema = {
+        type: "object",
+        properties: {
+          is_valid_speech: { type: "boolean" },
+          heard_hanzi: { type: "string" },
+          heard_pinyin: { type: "string" },
+          expected_pinyin_after_sandhi: { type: "string" },
+          sub_scores: {
+            type: "object",
+            properties: {
+              initial: { type: "number" },
+              final: { type: "number" },
+              tone: { type: "number" },
+              fluency: { type: "number" },
+            },
+            required: ["initial", "final", "tone", "fluency"],
+          },
+          overall_score: { type: "number" },
+          syllables: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                hanzi: { type: "string" },
+                expected_pinyin: { type: "string" },
+                heard_pinyin: { type: "string" },
+                initial_score: { type: "number" },
+                final_score: { type: "number" },
+                tone_score: { type: "number" },
+                status: { type: "string", enum: ["green", "amber", "red"] },
+                error_type: {
+                  type: "string",
+                  enum: [
+                    "flat_tongue",
+                    "low_aspiration",
+                    "unrounded_u",
+                    "nasal_coda",
+                    "tone_contour",
+                    "tone_sandhi",
+                    "none",
+                  ],
+                },
+                short_note: { type: "string" },
+              },
+              required: [
+                "hanzi",
+                "expected_pinyin",
+                "heard_pinyin",
+                "initial_score",
+                "final_score",
+                "tone_score",
+                "status",
+                "error_type",
+                "short_note",
+              ],
+            },
+          },
+          primary_error_group: {
+            type: "string",
+            enum: ["g1", "g2", "g3", "g4", "none"],
+          },
+          articulatory_diagnosis_vi: {
+            type: "object",
+            properties: {
+              strength: { type: "string" },
+              root_cause: { type: "string" },
+              step_by_step_fix: {
+                type: "array",
+                items: { type: "string" },
+              },
+            },
+            required: ["strength", "root_cause", "step_by_step_fix"],
+          },
+        },
+        required: [
+          "is_valid_speech",
+          "heard_hanzi",
+          "heard_pinyin",
+          "expected_pinyin_after_sandhi",
+          "sub_scores",
+          "overall_score",
+          "syllables",
+          "primary_error_group",
+          "articulatory_diagnosis_vi",
+        ],
+      };
+
       const interaction = await ai.interactions.create({
-        model: "gemini-4-hydrogen",
+        model: "gemini-2.5-flash",
         input: inputBlocks.length === 1 ? promptText : inputBlocks,
         system_instruction: systemInstruction,
-        generation_config: { thinking_level: "low" },
+        generation_config: { temperature: 0.1 },
         store: false,
         response_format: {
           type: "text",
           mime_type: "application/json",
-          schema: {
-            type: "object",
-            properties: {
-              overallScore: { type: "number" },
-              toneScore: { type: "number" },
-              fluencyScore: { type: "number" },
-              accuracyScore: { type: "number" },
-              gopInitial: { type: "number" },
-              gopFinal: { type: "number" },
-              votMs: { type: "number" },
-              summaryVerdict: { type: "string" },
-              detailedFeedback: { type: "string" },
-              articulationTip: { type: "string" },
-              strengths: { type: "array", items: { type: "string" } },
-              weaknesses: { type: "array", items: { type: "string" } },
-              practiceDrills: { type: "array", items: { type: "string" } },
-              studentF0: { type: "array", items: { type: "number" } },
-              syllables: {
-                type: "array",
-                items: {
-                  type: "object",
-                  properties: {
-                    char: { type: "string" },
-                    pinyin: { type: "string" },
-                    status: { type: "string", enum: ["good", "warn", "error"] },
-                    issue: { type: "string" },
-                  },
-                  required: ["char", "pinyin", "status", "issue"],
-                },
-              },
-            },
-            required: [
-              "overallScore",
-              "toneScore",
-              "fluencyScore",
-              "accuracyScore",
-              "gopInitial",
-              "gopFinal",
-              "votMs",
-              "summaryVerdict",
-              "detailedFeedback",
-              "articulationTip",
-              "strengths",
-              "weaknesses",
-              "practiceDrills",
-              "studentF0",
-              "syllables",
-            ],
-          },
+          schema: responseSchema,
         },
       });
 
       const raw = interaction.output_text?.trim();
       if (!raw) {
-        res.status(502).json({ error: "AI không trả về dữ liệu phân tích." });
+        res.status(502).json({ error: "Gemini 2.5 Flash không trả về dữ liệu phân tích." });
         return;
       }
 
-      const parsed = JSON.parse(raw);
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+
+      // Enforce Module 4 formula on server as well
+      const subs = (parsed.sub_scores ?? {}) as Record<string, number>;
+      const initial = Math.max(0, Math.min(100, Math.round(Number(subs.initial) || 0)));
+      const finalScore = Math.max(0, Math.min(100, Math.round(Number(subs.final) || 0)));
+      const tone = Math.max(0, Math.min(100, Math.round(Number(subs.tone) || 0)));
+      const fluency = Math.max(0, Math.min(100, Math.round(Number(subs.fluency) || 0)));
+      const isValidSpeech =
+        typeof parsed.is_valid_speech === "boolean" ? parsed.is_valid_speech : true;
+      const verifiedOverall = Math.round(
+        0.3 * initial + 0.25 * finalScore + 0.3 * tone + 0.15 * fluency
+      );
+
+      parsed.sub_scores = {
+        initial,
+        final: finalScore,
+        tone,
+        fluency,
+      };
+      parsed.overall_score = isValidSpeech
+        ? verifiedOverall
+        : Math.min(25, verifiedOverall);
+      if (!parsed.expected_pinyin_after_sandhi) {
+        parsed.expected_pinyin_after_sandhi = targetSandhiPinyin;
+      }
+
       res.json(parsed);
     } catch (error) {
       console.error("Pronunciation AI error:", error);
       const message =
-        error instanceof Error ? error.message : "Lỗi kết nối dịch vụ AI phân tích phát âm.";
+        error instanceof Error
+          ? error.message
+          : "Lỗi kết nối dịch vụ AI phân tích phát âm.";
       res.status(500).json({ error: message });
     }
   });

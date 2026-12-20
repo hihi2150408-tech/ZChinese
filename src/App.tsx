@@ -29,12 +29,15 @@ import type {
   AssignmentItem,
   ChatMessage,
   ErrorGroupId,
+  HybridPronunciationJson,
   LecturerTab,
   RoleMode,
   StudentRecord,
   StudentTab,
   TeacherMessage,
+  TranscriptSegment,
 } from "./types";
+import type { AcousticTelemetry } from "./utils/acousticEngine";
 import {
   ASSIGNMENTS_SEED,
   COURSES,
@@ -145,10 +148,20 @@ export default function App() {
     "请大家注意发音，练习翘舌音和声调。"
   );
 
-  // Save state to localStorage
+  // Save state to localStorage (strip transient blob: URLs)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+      const serializable: PersistedAppState = {
+        ...appState,
+        students: appState.students.map((st) => ({
+          ...st,
+          latestSentence: {
+            ...st.latestSentence,
+            recordedAudioUrl: undefined,
+          },
+        })),
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(serializable));
     } catch {
       // Ignore quota errors
     }
@@ -262,7 +275,7 @@ export default function App() {
     }
   };
 
-  // Update student progress when completing CAPT drill
+  // Update student progress when completing Hybrid CAPT drill (2-way sync to Lecturer Portal)
   const handleApplyPracticeResult = (payload: {
     group: ErrorGroupId;
     total: number;
@@ -276,8 +289,16 @@ export default function App() {
     feedback: string;
     hanzi: string;
     pinyin: string;
+    expectedPinyinAfterSandhi?: string;
+    heardHanzi?: string;
+    heardPinyin?: string;
     hanViet: string;
     meaning: string;
+    durationSec?: number;
+    segments?: TranscriptSegment[];
+    recordedAudioUrl?: string;
+    telemetry?: AcousticTelemetry;
+    hybrid?: HybridPronunciationJson;
     aiReport?: AiPronunciationReport;
   }) => {
     setAppState((prev) => {
@@ -324,22 +345,34 @@ export default function App() {
           latestSentence: {
             zh: payload.hanzi,
             py: payload.pinyin,
+            expectedPinyinAfterSandhi: payload.expectedPinyinAfterSandhi,
+            heardHanzi: payload.heardHanzi,
+            heardPinyin: payload.heardPinyin,
             hv: payload.hanViet,
             vi: payload.meaning,
-            duration: Math.max(4, payload.hanzi.length * 2),
+            duration: Math.max(
+              2,
+              Math.round(payload.durationSec ?? payload.hanzi.length * 1.5)
+            ),
             errorGroup: payload.group,
-            segments: Array.from(payload.hanzi).map((ch) => ({
-              t: ch,
-              c:
-                payload.total >= 80
-                  ? ("tok-ok" as const)
-                  : payload.total >= 65
-                    ? ("tok-warn" as const)
-                    : ("tok-err" as const),
-            })),
+            segments:
+              payload.segments && payload.segments.length > 0
+                ? payload.segments
+                : Array.from(payload.hanzi).map((ch) => ({
+                    t: ch,
+                    c:
+                      payload.total >= 80
+                        ? ("tok-ok" as const)
+                        : payload.total >= 65
+                          ? ("tok-warn" as const)
+                          : ("tok-err" as const),
+                  })),
             nativeF0: payload.nativeF0 || st.latestSentence.nativeF0,
             studentF0: payload.studentF0,
             aiSummary: payload.feedback,
+            recordedAudioUrl: payload.recordedAudioUrl,
+            telemetry: payload.telemetry,
+            hybrid: payload.hybrid,
           },
         };
       });
@@ -510,11 +543,19 @@ export default function App() {
               aiReport: report,
               latestSentence: {
                 ...s.latestSentence,
+                expectedPinyinAfterSandhi:
+                  report.hybrid?.expected_pinyin_after_sandhi ||
+                  s.latestSentence.expectedPinyinAfterSandhi,
+                heardHanzi: report.hybrid?.heard_hanzi || s.latestSentence.heardHanzi,
+                heardPinyin:
+                  report.hybrid?.heard_pinyin || s.latestSentence.heardPinyin,
                 studentF0:
                   Array.isArray(report.studentF0) && report.studentF0.length >= 4
                     ? report.studentF0
                     : s.latestSentence.studentF0,
                 aiSummary: report.detailedFeedback || s.latestSentence.aiSummary,
+                hybrid: report.hybrid || s.latestSentence.hybrid,
+                telemetry: report.telemetry || s.latestSentence.telemetry,
               },
             }
           : s

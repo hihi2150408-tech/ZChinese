@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowUpRight,
   AudioLines,
   BookOpen,
@@ -14,20 +15,23 @@ import {
   Loader2,
   MessageCircleHeart,
   Mic,
+  Settings2,
   Sparkles,
   Square,
-  Stethoscope,
   Turtle,
   Volume2,
 } from "lucide-react";
 import type {
+  AiEngineConfig,
   AiPronunciationReport,
   AssignmentItem,
   ErrorGroupId,
+  HybridPronunciationJson,
   PhoneticDrillItem,
   StudentRecord,
   StudentTab,
   TeacherMessage,
+  TranscriptSegment,
 } from "../types";
 import {
   COURSES,
@@ -39,11 +43,26 @@ import {
   scoreColorInfo,
 } from "../data/seedData";
 import { analyzeStudentStrengthsWeaknesses } from "../utils/phonetics";
-import { blobToBase64, speakChinese } from "../utils/speech";
+import { speakChinese } from "../utils/speech";
+import {
+  AcousticEngine,
+  type AcousticTelemetry,
+  type VadSnrQualityGate,
+} from "../utils/acousticEngine";
+import { preprocessMandarinSandhi } from "../utils/toneSandhi";
+import {
+  buildDeterministicDemoEvaluation,
+  evaluatePronunciationHybrid,
+  loadAiEngineConfig,
+  mapSyllablesToSegments,
+  saveAiEngineConfig,
+} from "../utils/pronunciationEvaluator";
 import { F0ContourSvg } from "./F0ContourSvg";
 import { ThreeFlashcardStage } from "./ThreeFlashcardStage";
 import { ThreeToneStage } from "./ThreeToneStage";
 import { StrokeCanvas } from "./StrokeCanvas";
+import { AiEngineConfigModal } from "./AiEngineConfigModal";
+import { HybridReportView } from "./HybridReportView";
 
 interface EvalResultState {
   total: number;
@@ -55,8 +74,11 @@ interface EvalResultState {
   articulationTip?: string;
   studentF0: number[];
   xpGain: number;
-  source: "gemini" | "demo";
-  votMs?: number;
+  source: "hybrid" | "demo";
+  engineLabel: string;
+  hybrid: HybridPronunciationJson;
+  telemetry?: AcousticTelemetry;
+  recordedAudioUrl?: string;
 }
 
 interface StudentPortalProps {
@@ -89,8 +111,16 @@ interface StudentPortalProps {
     feedback: string;
     hanzi: string;
     pinyin: string;
+    expectedPinyinAfterSandhi?: string;
+    heardHanzi?: string;
+    heardPinyin?: string;
     hanViet: string;
     meaning: string;
+    durationSec?: number;
+    segments?: TranscriptSegment[];
+    recordedAudioUrl?: string;
+    telemetry?: AcousticTelemetry;
+    hybrid?: HybridPronunciationJson;
     aiReport?: AiPronunciationReport;
   }) => void;
   onMarkFlashcard: (cardId: string, mastered: boolean) => void;
@@ -126,13 +156,20 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
   const [lastEval, setLastEval] = useState<EvalResultState | null>(null);
+  const [qualityWarning, setQualityWarning] = useState<VadSnrQualityGate | null>(
+    null
+  );
+  const [liveRmsDb, setLiveRmsDb] = useState<number>(-60);
   const [toneViewMode, setToneViewMode] = useState<"3d" | "2d">("3d");
+  const [engineConfig, setEngineConfig] = useState<AiEngineConfig>(() =>
+    loadAiEngineConfig()
+  );
+  const [engineModalOpen, setEngineModalOpen] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const acousticEngineRef = useRef<AcousticEngine | null>(null);
+  const rmsHistoryRef = useRef<number[]>(new Array(44).fill(0));
   const waveRafRef = useRef<number | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
 
   const activeCourse =
     COURSES.find((c) => c.id === activeCourseId) || COURSES[0];
@@ -161,9 +198,16 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   );
 
   const currentDrill: PhoneticDrillItem =
-    groupItems.find((p) => p.id === activePracticeItemId) || groupItems[0] || PRACTICE_ITEMS[0];
+    groupItems.find((p) => p.id === activePracticeItemId) ||
+    groupItems[0] ||
+    PRACTICE_ITEMS[0];
 
   const currentGroupInfo = ERROR_GROUP_MAP[activePracticeGroup];
+
+  const currentSandhi = useMemo(
+    () => preprocessMandarinSandhi(currentDrill.hanzi, currentDrill.pinyin),
+    [currentDrill.hanzi, currentDrill.pinyin]
+  );
 
   const filteredDeck = useMemo(() => {
     if (flashcardCourseFilter === "ALL") return FLASHCARDS_SEED;
@@ -174,9 +218,10 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
   const safeCardIndex = Math.min(flashcardIndex, filteredDeck.length - 1);
   const currentCard = filteredDeck[safeCardIndex] || FLASHCARDS_SEED[0];
 
-  // Clear eval result when switching student or drill item
+  // Clear eval result and quality warning when switching student or drill item
   useEffect(() => {
     setLastEval(null);
+    setQualityWarning(null);
   }, [student.id, activePracticeItemId, activePracticeGroup]);
 
   // Reset flip when changing card
@@ -184,260 +229,107 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
     setFlashcardFlipped(false);
   }, [safeCardIndex, flashcardCourseFilter]);
 
-  // Cleanup audio stream on unmount or tab leave
+  // Cleanup Web Audio recorder on unmount
   useEffect(() => {
     return () => {
       if (waveRafRef.current) cancelAnimationFrame(waveRafRef.current);
-      if (audioStreamRef.current) {
-        audioStreamRef.current.getTracks().forEach((t) => t.stop());
+      if (acousticEngineRef.current) {
+        acousticEngineRef.current.cancel();
+        acousticEngineRef.current = null;
       }
     };
   }, []);
 
-  // Live waveform canvas animation while recording
+  // Real-time RMS waveform canvas renderer driven by actual microphone amplitude
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    if (!isRecording) {
+    const drawIdle = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      // Draw calm baseline bars
-      const bars = 36;
+      const bars = 44;
       const bw = canvas.width / bars;
+      ctx.strokeStyle = "rgba(140, 59, 62, 0.14)";
+      ctx.beginPath();
+      ctx.moveTo(0, canvas.height / 2);
+      ctx.lineTo(canvas.width, canvas.height / 2);
+      ctx.stroke();
       for (let i = 0; i < bars; i++) {
-        const amp = 6 + ((i * 7) % 10);
+        const amp = 4;
         const y = (canvas.height - amp) / 2;
-        ctx.fillStyle = "rgba(201, 91, 12, 0.22)";
-        ctx.fillRect(i * bw + 2, y, bw - 4, amp);
+        ctx.fillStyle = "rgba(201, 91, 12, 0.24)";
+        ctx.fillRect(i * bw + 1.5, y, Math.max(2, bw - 3), amp);
       }
+    };
+
+    if (!isRecording) {
+      drawIdle();
       return;
     }
 
-    let phase = 0;
-    const drawFrame = () => {
+    const renderLiveRms = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      const bars = 36;
+      const hist = rmsHistoryRef.current;
+      const bars = hist.length;
       const bw = canvas.width / bars;
+      const maxH = canvas.height - 8;
+
       for (let i = 0; i < bars; i++) {
-        const amp =
-          8 + Math.abs(Math.sin(phase + i * 0.45)) * 28 + Math.random() * 10;
-        const y = (canvas.height - amp) / 2;
-        ctx.fillStyle = i % 3 === 0 ? "#C95B0C" : "#8C3B3E";
-        ctx.fillRect(i * bw + 2, y, bw - 4, amp);
+        // Real RMS amplitude mapped smoothly (no Math.random())
+        const rms = hist[i];
+        const normalized = Math.min(1, Math.pow(rms * 4.2, 0.72));
+        const barH = Math.max(4, normalized * maxH);
+        const y = (canvas.height - barH) / 2;
+        ctx.fillStyle =
+          rms > 0.35
+            ? "#C94E3F"
+            : rms > 0.08
+              ? "#C95B0C"
+              : "#8C3B3E";
+        ctx.fillRect(i * bw + 1.5, y, Math.max(2, bw - 3), barH);
       }
-      phase += 0.14;
-      waveRafRef.current = requestAnimationFrame(drawFrame);
+
+      waveRafRef.current = requestAnimationFrame(renderLiveRms);
     };
 
-    drawFrame();
+    renderLiveRms();
     return () => {
       if (waveRafRef.current) cancelAnimationFrame(waveRafRef.current);
     };
   }, [isRecording, activeTab]);
 
-  const stopTracks = () => {
-    if (audioStreamRef.current) {
-      audioStreamRef.current.getTracks().forEach((t) => t.stop());
-      audioStreamRef.current = null;
-    }
-  };
-
-  const callGeminiEvaluation = async (audioBlob?: Blob | null) => {
-    setIsAnalyzingAi(true);
-    try {
-      let audioBase64: string | undefined;
-      let audioMimeType: string | undefined;
-      if (audioBlob && audioBlob.size > 200) {
-        audioBase64 = await blobToBase64(audioBlob);
-        audioMimeType = audioBlob.type || "audio/webm";
-      }
-
-      const res = await fetch("/api/ai/pronunciation-analysis", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          hanzi: currentDrill.hanzi,
-          pinyin: currentDrill.pinyin,
-          meaning: currentDrill.meaning,
-          errorGroup: currentDrill.group,
-          studentName: student.name,
-          spokenTranscript: audioBase64
-            ? "Phân tích bản ghi âm trực tiếp từ sinh viên."
-            : `Chẩn đoán chuyên sâu cho sinh viên ${student.name} với mục tiêu ${currentDrill.hanzi} (${currentDrill.pinyin}).`,
-          audioBase64,
-          audioMimeType,
-          currentScores: {
-            overall: student.overall,
-            tone: student.toneScore,
-            fluency: student.fluencyScore,
-            accuracy: student.initialScore,
-          },
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Không thể kết nối dịch vụ AI.");
-      }
-
-      const report = data as AiPronunciationReport;
-      const initial = Math.round(report.gopInitial ?? report.accuracyScore ?? 80);
-      const finalS = Math.round(report.gopFinal ?? report.accuracyScore ?? 82);
-      const tone = Math.round(report.toneScore ?? 80);
-      const fluency = Math.round(report.fluencyScore ?? 82);
-      const total = Math.round(
-        report.overallScore ??
-          0.3 * initial + 0.25 * finalS + 0.3 * tone + 0.15 * fluency
-      );
-      const studentF0 =
-        Array.isArray(report.studentF0) && report.studentF0.length >= 4
-          ? report.studentF0
-          : currentDrill.nativeF0;
-      const xpGain = total >= 85 ? 25 : total >= 70 ? 15 : 10;
-
-      setLastEval({
-        total,
-        initial,
-        finalScore: finalS,
-        tone,
-        fluency,
-        feedback: report.detailedFeedback || report.summaryVerdict,
-        articulationTip: report.articulationTip,
-        studentF0,
-        xpGain,
-        source: "gemini",
-        votMs: report.votMs,
-      });
-
-      onApplyPracticeResult({
-        group: currentDrill.group,
-        total,
-        initial,
-        finalScore: finalS,
-        tone,
-        fluency,
-        xpGain,
-        nativeF0: currentDrill.nativeF0,
-        studentF0,
-        feedback: report.summaryVerdict || report.detailedFeedback,
-        hanzi: currentDrill.hanzi,
-        pinyin: currentDrill.pinyin,
-        hanViet: currentDrill.hanViet,
-        meaning: currentDrill.meaning,
-        aiReport: { ...report, analyzedAt: new Date().toLocaleTimeString("vi-VN") },
-      });
-
-      onToast(
-        `Gemini AI chấm xong: ${total}/100 (+${xpGain} XP) — Đã đồng bộ về Cổng Giảng viên!`,
-        total >= 80 ? "success" : "info"
-      );
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : "Lỗi phân tích âm thanh bằng AI.";
-      onToast(msg, "error");
-    } finally {
-      setIsAnalyzingAi(false);
-    }
-  };
-
-  const handleToggleRecording = async () => {
-    if (isRecording) {
-      setIsRecording(false);
-      const recorder = mediaRecorderRef.current;
-      if (recorder && recorder.state !== "inactive") {
-        recorder.onstop = () => {
-          const blob = new Blob(audioChunksRef.current, {
-            type: recorder.mimeType || "audio/webm",
-          });
-          audioChunksRef.current = [];
-          stopTracks();
-          void callGeminiEvaluation(blob);
-        };
-        try {
-          recorder.stop();
-        } catch {
-          stopTracks();
-          void callGeminiEvaluation(null);
-        }
-      } else {
-        stopTracks();
-        void callGeminiEvaluation(null);
-      }
-      return;
-    }
-
-    audioChunksRef.current = [];
-    setIsRecording(true);
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        audioStreamRef.current = stream;
-        const recorder = new MediaRecorder(stream);
-        mediaRecorderRef.current = recorder;
-        recorder.ondataavailable = (ev) => {
-          if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
-        };
-        recorder.start();
-      } catch {
-        onToast(
-          "Không có quyền Micro — nhấn Dừng để gửi phân tích AI theo mẫu.",
-          "info"
-        );
-      }
-    }
-  };
-
-  const runQuickDemoEval = (tier: "good" | "mid" | "low") => {
-    if (isRecording) {
-      setIsRecording(false);
-      stopTracks();
-    }
-    const rand = (min: number, max: number) =>
-      Math.floor(min + Math.random() * (max - min + 1));
-
-    let initial: number;
-    let finalS: number;
-    let tone: number;
-    let fluency: number;
-    let feedback: string;
-    let drift: number;
-
-    if (tier === "good") {
-      initial = rand(86, 96);
-      finalS = rand(88, 97);
-      tone = rand(85, 95);
-      fluency = rand(88, 96);
-      feedback = currentDrill.tipGood;
-      drift = 0.22;
-    } else if (tier === "mid") {
-      initial = rand(64, 78);
-      finalS = rand(70, 82);
-      tone = rand(62, 76);
-      fluency = rand(72, 84);
-      feedback = currentDrill.tipMid;
-      drift = 0.65;
-    } else {
-      initial = rand(44, 58);
-      finalS = rand(52, 66);
-      tone = rand(42, 57);
-      fluency = rand(55, 68);
-      feedback = currentDrill.tipLow;
-      drift = 1.25;
-    }
-
-    const total = Math.round(
-      0.3 * initial + 0.25 * finalS + 0.3 * tone + 0.15 * fluency
+  const handleSaveEngineConfig = (next: AiEngineConfig) => {
+    setEngineConfig(next);
+    saveAiEngineConfig(next);
+    onToast(
+      next.mode === "gemini-hybrid"
+        ? "Đã chuyển sang Gemini 2.5 Flash Audio + Client DSP."
+        : "Đã lưu cấu hình Custom Backend API (FastAPI/Azure).",
+      "success"
     );
-    const studentF0 = currentDrill.nativeF0.map((v) =>
-      Number(
-        Math.max(1.1, Math.min(4.95, v + (Math.random() - 0.5) * 2 * drift)).toFixed(
-          2
-        )
-      )
-    );
-    const xpGain = tier === "good" ? 25 : tier === "mid" ? 15 : 10;
+  };
+
+  const commitEvaluationResult = (
+    evalOut: Awaited<ReturnType<typeof evaluatePronunciationHybrid>>,
+    source: "hybrid" | "demo",
+    telemetry?: AcousticTelemetry,
+    recordedAudioUrl?: string
+  ) => {
+    const { hybrid, report, studentF0, engineLabel } = evalOut;
+    const total = hybrid.overall_score;
+    const initial = hybrid.sub_scores.initial;
+    const finalS = hybrid.sub_scores.final;
+    const tone = hybrid.sub_scores.tone;
+    const fluency = hybrid.sub_scores.fluency;
+    const xpGain = !hybrid.is_valid_speech
+      ? 0
+      : total >= 85
+        ? 25
+        : total >= 70
+          ? 15
+          : 10;
 
     setLastEval({
       total,
@@ -445,11 +337,22 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       finalScore: finalS,
       tone,
       fluency,
-      feedback,
+      feedback: report.detailedFeedback || report.summaryVerdict,
+      articulationTip: report.articulationTip,
       studentF0,
       xpGain,
-      source: "demo",
+      source,
+      engineLabel,
+      hybrid,
+      telemetry,
+      recordedAudioUrl,
     });
+
+    const segments = mapSyllablesToSegments(
+      hybrid.syllables,
+      currentDrill.hanzi,
+      total
+    );
 
     onApplyPracticeResult({
       group: currentDrill.group,
@@ -461,17 +364,123 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       xpGain,
       nativeF0: currentDrill.nativeF0,
       studentF0,
-      feedback,
+      feedback: report.summaryVerdict || report.detailedFeedback,
       hanzi: currentDrill.hanzi,
       pinyin: currentDrill.pinyin,
+      expectedPinyinAfterSandhi: hybrid.expected_pinyin_after_sandhi,
+      heardHanzi: hybrid.heard_hanzi,
+      heardPinyin: hybrid.heard_pinyin,
       hanViet: currentDrill.hanViet,
       meaning: currentDrill.meaning,
+      durationSec: telemetry?.duration_sec,
+      segments,
+      recordedAudioUrl,
+      telemetry,
+      hybrid,
+      aiReport: report,
     });
 
     onToast(
-      `AI chấm xong: ${total}/100 (+${xpGain} XP) — Đã đồng bộ về Cổng Giảng viên!`,
-      total >= 80 ? "success" : "info"
+      hybrid.is_valid_speech
+        ? `${engineLabel}: ${total}/100 (+${xpGain} XP) — Đã đồng bộ sang Cổng Giảng viên!`
+        : `Phát hiện giọng đọc chưa khớp câu mẫu (${total}/100) — Xem chi tiết chẩn đoán.`,
+      total >= 80 ? "success" : hybrid.is_valid_speech ? "info" : "error"
     );
+  };
+
+  const handleToggleRecording = async () => {
+    if (isRecording) {
+      setIsRecording(false);
+      const engine = acousticEngineRef.current;
+      acousticEngineRef.current = null;
+      if (!engine) return;
+
+      const syllableCount = Math.max(1, currentSandhi.syllables.length);
+      const result = engine.stopAndAnalyze(
+        currentDrill.nativeF0,
+        currentSandhi.expectedPinyinAfterSandhi,
+        syllableCount
+      );
+
+      // Module 1: Strict VAD & SNR Quality Gate — STOP grading if failed
+      if (!result.qualityGate.passed) {
+        setQualityWarning(result.qualityGate);
+        onToast(
+          result.qualityGate.reasonVi ||
+            "Chất lượng âm thanh chưa đạt chuẩn — vui lòng thu lại.",
+          "error"
+        );
+        return;
+      }
+
+      setQualityWarning(null);
+      setIsAnalyzingAi(true);
+      try {
+        const evalOut = await evaluatePronunciationHybrid({
+          hanzi: currentDrill.hanzi,
+          originalPinyin: currentDrill.pinyin,
+          meaning: currentDrill.meaning,
+          errorGroup: currentDrill.group,
+          studentName: student.name,
+          nativeF0: currentDrill.nativeF0,
+          wavBlob: result.wavBlob,
+          wavBase64: result.wavBase64,
+          telemetry: result.telemetry,
+          config: engineConfig,
+        });
+
+        commitEvaluationResult(
+          evalOut,
+          "hybrid",
+          result.telemetry,
+          result.wavUrl
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Lỗi khi gửi WAV 16 kHz và chỉ số âm học lên AI.";
+        onToast(msg, "error");
+      } finally {
+        setIsAnalyzingAi(false);
+      }
+      return;
+    }
+
+    // Start real Web Audio 16 kHz Mono PCM recording
+    setQualityWarning(null);
+    rmsHistoryRef.current = new Array(44).fill(0);
+    setLiveRmsDb(-60);
+
+    try {
+      const engine = new AcousticEngine();
+      await engine.startRecording((rms) => {
+        const hist = rmsHistoryRef.current;
+        hist.shift();
+        hist.push(rms);
+        const db = rms > 1e-5 ? Math.round(20 * Math.log10(rms)) : -60;
+        setLiveRmsDb(Math.max(-60, Math.min(0, db)));
+      });
+      acousticEngineRef.current = engine;
+      setIsRecording(true);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Không thể truy cập Micro. Hãy cấp quyền Micro hoặc dùng nút Mô phỏng nhanh NCKH.";
+      onToast(msg, "error");
+    }
+  };
+
+  const runQuickDemoEval = (tier: "good" | "mid" | "low") => {
+    if (isRecording) {
+      setIsRecording(false);
+      acousticEngineRef.current?.cancel();
+      acousticEngineRef.current = null;
+    }
+    setQualityWarning(null);
+    const evalOut = buildDeterministicDemoEvaluation(currentDrill, tier);
+    commitEvaluationResult(evalOut, "demo", evalOut.report.telemetry);
   };
 
   const handlePlayTts = (text: string, rate = 0.85) => {
@@ -793,22 +802,38 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
       <div className="space-y-5">
         {/* Header & 4 L1-L2 Group Pills */}
         <section className="card-warm rounded-3xl p-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3.5 zalo-col">
             <div>
               <h2 className="text-lg font-extrabold text-ink flex items-center gap-2">
-                <Mic className="w-5 h-5 text-[#C95B0C]" />
-                <span>Phòng Lab Chuẩn Hóa Phát Âm AI (CAPT 3D)</span>
+                <Mic className="w-5 h-5 text-[#C95B0C] shrink-0" />
+                <span>Phòng Lab Chuẩn Hóa Phát Âm AI (Hybrid CAPT 3D)</span>
               </h2>
               <p className="text-xs text-inkMuted">
-                Phân tích đa tầng Gemini AI: Thanh mẫu (GOP) • Vận mẫu • Đường cong cao độ F0 3D (5 bậc) • Phản hồi cấu âm tiếng Việt.
+                Web Audio DSP (16 kHz WAV • VAD/SNR • YIN F0 5 bậc • DDTW • VOT/FFT) +{" "}
+                <strong>
+                  {engineConfig.mode === "gemini-hybrid"
+                    ? "Gemini 2.5 Flash Audio"
+                    : "Custom Backend API"}
+                </strong>
+                .
               </p>
             </div>
-            <div className="text-xs font-bold px-3 py-1.5 rounded-xl bg-[#FAF3E8] border border-[#E5D4B7] text-[#8C3B3E] self-start sm:self-auto">
-              Điểm nhóm này: {student.groupScores[currentGroupInfo.id]}/100
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setEngineModalOpen(true)}
+                className="text-xs font-bold px-3 py-1.5 rounded-xl bg-white border border-[#E5D4B7] hover:border-[#8C3B3E] text-ink flex items-center gap-1.5 transition cursor-pointer"
+              >
+                <Settings2 className="w-3.5 h-3.5 text-[#8C3B3E]" />
+                <span>Cấu hình AI Engine</span>
+              </button>
+              <div className="text-xs font-bold px-3 py-1.5 rounded-xl bg-[#FAF3E8] border border-[#E5D4B7] text-[#8C3B3E]">
+                Điểm nhóm này: {student.groupScores[currentGroupInfo.id]}/100
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 zalo-grid-2">
             {ERROR_GROUPS.map((g) => {
               const active = g.id === activePracticeGroup;
               return (
@@ -847,9 +872,9 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
         </section>
 
         {/* Main CAPT Workspace */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 zalo-stack">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start zalo-stack">
           {/* Left: Target Card + Mic + Demo Controls */}
-          <section className="lg:col-span-6 scroll-backdrop rounded-3xl p-5 border border-[#E5D4B7] shadow-md flex flex-col justify-between">
+          <section className="lg:col-span-6 scroll-backdrop rounded-3xl p-5 border border-[#E5D4B7] shadow-md flex flex-col gap-4">
             <div>
               {/* Word Selector Pills */}
               <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-1">
@@ -888,6 +913,19 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   <span className="text-ink">{currentDrill.hanViet}</span> •
                   Nghĩa: <span className="text-ink">{currentDrill.meaning}</span>
                 </div>
+
+                {/* Automatic Mandarin Tone Sandhi Pre-processor Badge */}
+                {currentSandhi.hasSandhi && (
+                  <div className="mt-2.5 inline-flex flex-wrap items-center justify-center gap-1.5 px-3 py-1 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[11px] font-bold text-[#047857]">
+                    <span>Biến điệu tự động (Tone Sandhi):</span>
+                    <span className="font-extrabold">
+                      {currentSandhi.expectedPinyinAfterSandhi}
+                    </span>
+                    <span className="text-[10px] font-medium text-[#065F46]">
+                      ({currentSandhi.syllables.map((s) => s.chaoCode).join(" + ")})
+                    </span>
+                  </div>
+                )}
 
                 <div className="mt-3 pt-3 border-t border-[#EFE6D8] flex flex-wrap items-center justify-center gap-2">
                   <button
@@ -929,7 +967,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
               </div>
             </div>
 
-            {/* Mic Recording + Live Canvas + Instant Demo Mode */}
+            {/* Mic Recording (16kHz PCM WAV + Real RMS Canvas + VAD/SNR Gate) + Instant Demo Mode */}
             <div className="mt-4 bg-white rounded-2xl p-4 border border-[#EAE0D2]">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-bold text-ink flex items-center gap-1.5">
@@ -944,14 +982,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   />
                   <span>
                     {isAnalyzingAi
-                      ? "Gemini AI đang phân tích âm vị & F0..."
+                      ? "Đang phân tích WAV 16 kHz + DSP Telemetry..."
                       : isRecording
-                        ? "Đang thu âm... Nhấn lại để chấm AI"
-                        : "Sẵn sàng thu âm (Gemini AI CAPT)"}
+                        ? `Đang thu âm thật (${liveRmsDb} dBFS)... Nhấn Dừng để chấm`
+                        : "Sẵn sàng thu âm Micro thật (WAV 16 kHz Mono)"}
                   </span>
                 </span>
-                <span className="text-[10px] font-semibold text-inkMuted">
-                  Audio Engine • GOP/F0
+                <span className="text-[10px] font-semibold text-inkMuted font-mono-num">
+                  DSP • YIN/DDTW/VOT
                 </span>
               </div>
 
@@ -959,14 +997,36 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 ref={canvasRef}
                 width={420}
                 height={52}
+                data-testid="live-rms-canvas"
                 className="w-full h-[52px] rounded-xl bg-[#FAF6F0] border border-[#EFE6D8] mb-3"
               />
 
+              {/* Strict VAD / SNR / Clipping Quality Gate Alert */}
+              {qualityWarning && !qualityWarning.passed && (
+                <div
+                  role="alert"
+                  className="mb-3 p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B] space-y-1"
+                >
+                  <div className="font-extrabold flex items-center gap-1.5 text-[#B91C1C]">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>Cổng kiểm soát VAD/SNR đã dừng chấm điểm</span>
+                  </div>
+                  <p className="leading-relaxed">{qualityWarning.reasonVi}</p>
+                  <div className="flex flex-wrap gap-2 text-[10px] font-mono-num text-[#7F1D1D] pt-0.5">
+                    <span>Thời lượng nói: {qualityWarning.speechDurationSec}s</span>
+                    <span>• SNR: {qualityWarning.snrDb} dB</span>
+                    <span>
+                      • Vỡ tiếng: {(qualityWarning.clippingRatio * 100).toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-col sm:flex-row items-center gap-2">
                 <button
-                  onClick={handleToggleRecording}
+                  onClick={() => void handleToggleRecording()}
                   disabled={isAnalyzingAi}
-                  className={`w-full sm:flex-1 py-3 px-4 rounded-2xl font-bold text-sm text-white shadow-md flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60 ${
+                  className={`w-full py-3 px-4 rounded-2xl font-bold text-sm text-white shadow-md flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-60 ${
                     isRecording
                       ? "bg-[#C94E3F] rec-pulse"
                       : "crimson-gradient hover:opacity-95"
@@ -981,26 +1041,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   )}
                   <span>
                     {isAnalyzingAi
-                      ? "Đang chấm bằng AI..."
+                      ? "Đang chấm Hybrid AI..."
                       : isRecording
-                        ? "Dừng & Chấm điểm AI"
-                        : "Nhấn để Thu âm"}
+                        ? "Dừng & Chấm điểm Hybrid AI"
+                        : "Nhấn để Thu âm Micro thật"}
                   </span>
-                </button>
-                <button
-                  onClick={() => void callGeminiEvaluation(null)}
-                  disabled={isAnalyzingAi || isRecording}
-                  className="w-full sm:w-auto py-3 px-4 rounded-2xl border border-[#E5D4B7] bg-[#FAF3E8] hover:bg-[#F3E5D0] text-[#8C3B3E] text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>Phân tích AI</span>
                 </button>
               </div>
 
               {/* Quick Demo Buttons for NCKH Presentation */}
               <div className="mt-3 pt-3 border-t border-[#EFE6D8]">
                 <div className="text-[10px] font-bold text-inkMuted uppercase tracking-wider mb-1.5">
-                  Mô phỏng nhanh cho trình diễn NCKH (Không cần Micro):
+                  Mô phỏng nhanh NCKH (Demo khi không có Micro):
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
@@ -1038,9 +1090,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                     <div
                       className={`text-[11px] font-bold uppercase tracking-wider ${evalScoreInfo.text}`}
                     >
-                      Kết quả đánh giá{" "}
-                      {lastEval.source === "gemini" ? "Gemini AI" : "AI CAPT"} •{" "}
-                      {evalScoreInfo.label}
+                      {lastEval.engineLabel} • {evalScoreInfo.label}
                     </div>
                     <div className="text-xs text-inkMuted mt-0.5">
                       0.30 Thanh mẫu + 0.25 Vận mẫu + 0.30 Thanh điệu + 0.15 Lưu loát
@@ -1054,18 +1104,18 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       <span className="text-sm font-bold">/100</span>
                     </div>
                     <div className="text-[10px] font-bold text-inkMuted mt-0.5">
-                      +{lastEval.xpGain} XP đã đồng bộ
+                      +{lastEval.xpGain} XP • Đồng bộ Giảng viên
                     </div>
                   </div>
                 </div>
 
                 {/* 4 Sub-scores */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 zalo-grid-2">
                   {[
-                    { label: "Thanh mẫu (GOP)", val: lastEval.initial },
-                    { label: "Vận mẫu", val: lastEval.finalScore },
-                    { label: "Thanh điệu (F0)", val: lastEval.tone },
-                    { label: "Lưu loát", val: lastEval.fluency },
+                    { label: "Thanh mẫu (30%)", val: lastEval.initial },
+                    { label: "Vận mẫu (25%)", val: lastEval.finalScore },
+                    { label: "Thanh điệu (30%)", val: lastEval.tone },
+                    { label: "Lưu loát (15%)", val: lastEval.fluency },
                   ].map((m) => {
                     const ci = scoreColorInfo(m.val);
                     return (
@@ -1090,7 +1140,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                 <div className="p-3.5 rounded-2xl bg-white border border-[#EAE0D2]">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                     <span className="text-xs font-extrabold text-ink">
-                      So khớp cao độ F0 &amp; Khẩu hình 3D
+                      So khớp cao độ F0 (YIN → Chao 5 bậc) &amp; Khẩu hình 3D
                     </span>
                     <div className="flex items-center bg-[#F2EAE0] p-0.5 rounded-lg border border-[#E5D4B7] text-[11px] font-bold">
                       <button
@@ -1122,7 +1172,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       studentF0={lastEval.studentF0}
                       errorGroup={currentDrill.group}
                       labelHanzi={currentDrill.hanzi}
-                      labelPinyin={currentDrill.pinyin}
+                      labelPinyin={lastEval.hybrid.expected_pinyin_after_sandhi || currentDrill.pinyin}
                       heightClass="h-[220px]"
                     />
                   ) : (
@@ -1134,7 +1184,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                         </span>
                         <span className="flex items-center gap-1 text-[#C95B0C]">
                           <span className="w-3 h-0.5 border-t-2 border-dashed border-[#C95B0C] inline-block" />
-                          Giọng của bạn
+                          Giọng của bạn (YIN F0)
                         </span>
                       </div>
                       <F0ContourSvg
@@ -1146,40 +1196,32 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   )}
                 </div>
 
-                {/* Actionable Vietnamese Articulatory Feedback */}
-                <div className="p-4 rounded-2xl bg-[#FFFDF9] border border-[#E5D4B7]">
-                  <div className="text-xs font-extrabold text-[#8C3B3E] flex items-center gap-1.5 mb-1.5">
-                    <Stethoscope className="w-4 h-4" />
-                    <span>Chẩn đoán cấu âm &amp; Hướng dẫn sửa lỗi</span>
-                  </div>
-                  <p className="text-xs sm:text-sm text-ink leading-relaxed">
-                    {lastEval.feedback}
-                  </p>
-                  {lastEval.articulationTip && (
-                    <p className="text-xs text-[#9A530B] bg-[#FFF8EC] border border-[#F2D399] rounded-xl p-2.5 mt-2 leading-relaxed">
-                      <strong>Mẹo đặt lưỡi/môi:</strong> {lastEval.articulationTip}
-                    </p>
-                  )}
-                  <div className="mt-3 flex flex-wrap gap-2">
-                    <button
-                      onClick={() =>
-                        onAskAiPrompt(
-                          `Hướng dẫn mình cách sửa lỗi phát âm từ ${currentDrill.hanzi} (${currentDrill.pinyin})`
-                        )
-                      }
-                      className="px-3 py-1.5 rounded-xl bg-[#FAF3E8] hover:bg-[#F3E5D0] text-[#8C3B3E] text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Hỏi Gia sư AI cách sửa chi tiết</span>
-                    </button>
-                    <button
-                      onClick={onSwitchToLecturer}
-                      className="px-3 py-1.5 rounded-xl bg-white border border-[#E5D4B7] hover:bg-[#FAF6F0] text-inkMuted text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-                    >
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                      <span>Xem điểm đã đồng bộ bên Giảng viên</span>
-                    </button>
-                  </div>
+                {/* Hybrid Report: Heard vs Sandhi, Physical DSP Telemetry, Syllables, 3-Step Fix */}
+                <HybridReportView
+                  hybrid={lastEval.hybrid}
+                  telemetry={lastEval.telemetry}
+                />
+
+                {/* Follow-up actions */}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    onClick={() =>
+                      onAskAiPrompt(
+                        `Hướng dẫn mình cách sửa lỗi phát âm từ ${currentDrill.hanzi} (${currentSandhi.expectedPinyinAfterSandhi}), lỗi AI ghi nhận: ${lastEval.hybrid.articulatory_diagnosis_vi.root_cause}`
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-xl bg-[#FAF3E8] hover:bg-[#F3E5D0] text-[#8C3B3E] text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Hỏi Gia sư AI cách sửa chi tiết</span>
+                  </button>
+                  <button
+                    onClick={onSwitchToLecturer}
+                    className="px-3 py-1.5 rounded-xl bg-white border border-[#E5D4B7] hover:bg-[#FAF6F0] text-inkMuted text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    <ArrowUpRight className="w-3.5 h-3.5" />
+                    <span>Xem điểm đã đồng bộ bên Giảng viên</span>
+                  </button>
                 </div>
               </div>
             ) : (
@@ -1190,7 +1232,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                       Mô hình 3D Khẩu hình &amp; Đường cong F0 (Chao 5-Level)
                     </h3>
                     <p className="text-xs text-inkMuted mt-0.5 leading-relaxed">
-                      Nhấn <strong>Thu âm</strong>, <strong>Phân tích AI</strong> hoặc chọn <strong>Mô phỏng nhanh</strong> bên trái để đối chiếu trực tiếp giọng đọc của bạn.
+                      Nhấn <strong>Thu âm Micro thật</strong> (WAV 16 kHz + YIN DSP + Gemini 2.5 Flash) hoặc chọn <strong>Mô phỏng nhanh NCKH</strong> bên trái để đối chiếu trực tiếp giọng đọc của bạn.
                     </p>
                   </div>
                 </div>
@@ -1201,7 +1243,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   studentF0={displayStudentF0}
                   errorGroup={currentDrill.group}
                   labelHanzi={currentDrill.hanzi}
-                  labelPinyin={currentDrill.pinyin}
+                  labelPinyin={currentSandhi.expectedPinyinAfterSandhi}
                   heightClass="h-[245px]"
                 />
 
@@ -1210,7 +1252,7 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
                   <div className="text-[11px] font-bold text-[#1E7A48] mb-1.5 flex items-center justify-between">
                     <span>
                       Đường cong F0 chuẩn bản ngữ — {currentDrill.hanzi} (
-                      {currentDrill.pinyin})
+                      {currentSandhi.expectedPinyinAfterSandhi})
                     </span>
                     <span className="text-[10px] text-inkMuted">
                       Thang 5 bậc
@@ -1226,6 +1268,14 @@ export const StudentPortal: React.FC<StudentPortalProps> = ({
             )}
           </section>
         </div>
+
+        {/* AI Engine Configuration Modal */}
+        <AiEngineConfigModal
+          open={engineModalOpen}
+          config={engineConfig}
+          onClose={() => setEngineModalOpen(false)}
+          onSave={handleSaveEngineConfig}
+        />
       </div>
     );
   }

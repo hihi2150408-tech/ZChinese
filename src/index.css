@@ -161,6 +161,10 @@ body.zalo-mode .zalo-stack {
   grid-template-columns: 1fr !important;
 }
 
+body.zalo-mode .zalo-grid-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+}
+
 body.zalo-mode .zalo-col {
   flex-direction: column !important;
   align-items: stretch !important;

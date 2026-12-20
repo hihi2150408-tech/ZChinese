@@ -33,8 +33,13 @@ import {
   computeClassAverageByGroup,
 } from "../utils/phonetics";
 import { speakChinese } from "../utils/speech";
+import {
+  DEFAULT_AI_ENGINE_CONFIG,
+  evaluatePronunciationHybrid,
+} from "../utils/pronunciationEvaluator";
 import { F0ContourSvg } from "./F0ContourSvg";
 import { ThreeToneStage } from "./ThreeToneStage";
+import { HybridReportView } from "./HybridReportView";
 
 const WAVE_HEIGHTS = [
   26, 48, 70, 42, 85, 62, 34, 78, 92, 54, 40, 88, 66, 30, 74, 82, 48, 60, 38,
@@ -80,6 +85,7 @@ export const LecturerPortal: React.FC<LecturerPortalProps> = ({
   const [playPos, setPlayPos] = useState(0);
   const [isRunningDeepAi, setIsRunningDeepAi] = useState(false);
   const playTimerRef = useRef<number | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
 
   const selectedStudent =
     students.find((s) => s.id === selectedStudentId) || students[0];
@@ -100,6 +106,11 @@ export const LecturerPortal: React.FC<LecturerPortalProps> = ({
       window.clearInterval(playTimerRef.current);
       playTimerRef.current = null;
     }
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current.currentTime = 0;
+      audioElRef.current = null;
+    }
   };
 
   useEffect(() => {
@@ -109,7 +120,7 @@ export const LecturerPortal: React.FC<LecturerPortalProps> = ({
 
   useEffect(() => {
     return () => {
-      if (playTimerRef.current) window.clearInterval(playTimerRef.current);
+      stopAudio();
     };
   }, []);
 
@@ -121,8 +132,33 @@ export const LecturerPortal: React.FC<LecturerPortalProps> = ({
     const sent = selectedStudent.latestSentence;
     setIsPlaying(true);
     setPlayPos(0);
+
+    // Play actual student WAV recording when available from Hybrid CAPT session
+    if (sent.recordedAudioUrl) {
+      const audio = new Audio(sent.recordedAudioUrl);
+      audioElRef.current = audio;
+      audio.ontimeupdate = () => setPlayPos(audio.currentTime);
+      audio.onended = () => {
+        stopAudio();
+        setPlayPos(0);
+      };
+      audio.onerror = () => {
+        stopAudio();
+        speakChinese(sent.zh, 0.85);
+      };
+      void audio.play().catch(() => {
+        stopAudio();
+        speakChinese(sent.zh, 0.85);
+      });
+      onToast(
+        `Đang phát bản thu WAV 16 kHz thật của ${selectedStudent.name}`,
+        "info"
+      );
+      return;
+    }
+
     speakChinese(sent.zh, 0.85);
-    onToast(`Đang phát bản nộp của ${selectedStudent.name}`, "info");
+    onToast(`Đang phát mẫu câu nộp của ${selectedStudent.name}`, "info");
     playTimerRef.current = window.setInterval(() => {
       setPlayPos((prev) => {
         if (prev + 0.5 >= sent.duration) {
@@ -138,32 +174,20 @@ export const LecturerPortal: React.FC<LecturerPortalProps> = ({
     setIsRunningDeepAi(true);
     const sent = selectedStudent.latestSentence;
     try {
-      const res = await fetch("/api/ai/pronunciation-analysis", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          hanzi: sent.zh,
-          pinyin: sent.py,
-          meaning: sent.vi,
-          errorGroup: sent.errorGroup,
-          studentName: selectedStudent.name,
-          spokenTranscript: sent.aiSummary,
-          currentScores: {
-            overall: selectedStudent.overall,
-            tone: selectedStudent.toneScore,
-            fluency: selectedStudent.fluencyScore,
-            accuracy: selectedStudent.initialScore,
-          },
-        }),
+      const evalOut = await evaluatePronunciationHybrid({
+        hanzi: sent.zh,
+        originalPinyin: sent.py,
+        meaning: sent.vi,
+        errorGroup: sent.errorGroup,
+        studentName: selectedStudent.name,
+        nativeF0: sent.nativeF0,
+        telemetry: sent.telemetry ?? null,
+        config: DEFAULT_AI_ENGINE_CONFIG,
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Không thể gọi Gemini AI.");
-      onApplyDeepAiReport(selectedStudent.id, {
-        ...(data as AiPronunciationReport),
-        analyzedAt: new Date().toLocaleTimeString("vi-VN"),
-      });
+
+      onApplyDeepAiReport(selectedStudent.id, evalOut.report);
       onToast(
-        `Gemini AI đã hoàn tất chẩn đoán chi tiết cho ${selectedStudent.name}!`,
+        `Gemini 2.5 Flash đã hoàn tất chẩn đoán chi tiết cho ${selectedStudent.name}!`,
         "success"
       );
     } catch (err) {
@@ -447,21 +471,39 @@ export const LecturerPortal: React.FC<LecturerPortalProps> = ({
 
               {/* Color-coded Hanzi Transcript */}
               <div className="bg-white rounded-xl p-3.5 border border-[#EAE0D2]">
-                <div className="font-hanzi text-xl sm:text-2xl font-bold tracking-wide flex flex-wrap gap-1">
-                  {sent.segments.map((seg, idx) => (
-                    <span key={idx} className={`px-1.5 py-0.5 rounded-lg ${seg.c}`}>
-                      {seg.t}
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <div className="font-hanzi text-xl sm:text-2xl font-bold tracking-wide flex flex-wrap gap-1">
+                    {sent.segments.map((seg, idx) => (
+                      <span key={idx} className={`px-1.5 py-0.5 rounded-lg ${seg.c}`}>
+                        {seg.t}
+                      </span>
+                    ))}
+                  </div>
+                  {sent.recordedAudioUrl && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#EAF6EE] text-[#1E7A48] border border-[#B7E4C7]">
+                      ● WAV 16 kHz thật
                     </span>
-                  ))}
+                  )}
                 </div>
                 <div className="text-xs font-bold text-[#C95B0C] mt-2">
-                  {sent.py}
+                  {sent.expectedPinyinAfterSandhi || sent.py}
                 </div>
                 <div className="text-[11px] text-inkMuted mt-0.5">
                   Hán Việt: {sent.hv} — <em>{sent.vi}</em>
                 </div>
               </div>
             </div>
+
+            {/* Synced Hybrid CAPT DSP Telemetry + Per-Syllable + 3-Step Diagnosis */}
+            {(sent.hybrid || selectedStudent.aiReport?.hybrid) && (
+              <div className="mt-4">
+                <HybridReportView
+                  hybrid={(sent.hybrid || selectedStudent.aiReport?.hybrid)!}
+                  telemetry={sent.telemetry || selectedStudent.aiReport?.telemetry}
+                  compact
+                />
+              </div>
+            )}
 
             {/* Strengths/Weaknesses + F0 2D Chart */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">

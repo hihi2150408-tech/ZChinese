@@ -1,3 +1,5 @@
+import type { AcousticTelemetry } from "./utils/acousticEngine";
+
 export type RoleMode = "student" | "lecturer";
 
 export type ErrorGroupId = "g1" | "g2" | "g3" | "g4";
@@ -19,10 +21,70 @@ export interface ErrorGroupInfo {
   badgeClass: string;
 }
 
+export type AiEngineMode = "gemini-hybrid" | "custom-api";
+
+export interface AiEngineConfig {
+  mode: AiEngineMode;
+  customEndpointUrl: string;
+  customApiKey: string;
+}
+
+export type SyllableErrorType =
+  | "flat_tongue"
+  | "low_aspiration"
+  | "unrounded_u"
+  | "nasal_coda"
+  | "tone_contour"
+  | "tone_sandhi"
+  | "none";
+
+export interface HybridSyllableScore {
+  hanzi: string;
+  expected_pinyin: string;
+  heard_pinyin: string;
+  initial_score: number;
+  final_score: number;
+  tone_score: number;
+  status: "green" | "amber" | "red";
+  error_type: SyllableErrorType;
+  short_note: string;
+}
+
+export interface ArticulatoryDiagnosisVi {
+  strength: string;
+  root_cause: string;
+  step_by_step_fix: string[];
+}
+
+/**
+ * Exact Module 4 Hybrid CAPT JSON Output Schema
+ */
+export interface HybridPronunciationJson {
+  is_valid_speech: boolean;
+  heard_hanzi: string;
+  heard_pinyin: string;
+  expected_pinyin_after_sandhi: string;
+  sub_scores: {
+    initial: number;
+    final: number;
+    tone: number;
+    fluency: number;
+  };
+  overall_score: number;
+  syllables: HybridSyllableScore[];
+  primary_error_group: ErrorGroupId | "none";
+  articulatory_diagnosis_vi: ArticulatoryDiagnosisVi;
+}
+
 export interface SyllableDiagnostic {
   char: string;
   pinyin: string;
+  heardPinyin?: string;
+  initialScore?: number;
+  finalScore?: number;
+  toneScore?: number;
   status: "good" | "warn" | "error";
+  errorType?: SyllableErrorType;
   issue: string;
 }
 
@@ -48,11 +110,17 @@ export interface AiPronunciationReport {
   studentF0: number[];
   syllables: SyllableDiagnostic[];
   analyzedAt?: string;
+  engineLabel?: string;
+  hybrid?: HybridPronunciationJson;
+  telemetry?: AcousticTelemetry;
 }
 
 export interface StudentLatestSentence {
   zh: string;
   py: string;
+  expectedPinyinAfterSandhi?: string;
+  heardHanzi?: string;
+  heardPinyin?: string;
   hv: string;
   vi: string;
   duration: number;
@@ -61,6 +129,9 @@ export interface StudentLatestSentence {
   studentF0: number[];
   aiSummary: string;
   errorGroup: ErrorGroupId;
+  recordedAudioUrl?: string;
+  telemetry?: AcousticTelemetry;
+  hybrid?: HybridPronunciationJson;
 }
 
 export interface StudentRecord {
