@@ -1,0 +1,6 @@
+{
+  "name": "Z-Chinese 3D — Zalo Mini App Học & Chấm Phát Âm AI",
+  "description": "Mini App Zalo nghiên cứu khoa học Ngôn ngữ Trung Quốc tích hợp AI phân tích phát âm chuyên sâu, quản lý lớp học cho giảng viên, Flashcard 3D tương tác, lộ trình cá nhân hóa và trợ lý AI.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

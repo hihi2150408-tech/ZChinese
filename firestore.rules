@@ -1,0 +1,233 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'hihi2150408@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringList(listVal, maxLen) {
+      return listVal is list && listVal.size() <= maxLen && (listVal.size() == 0 || listVal[0] is string);
+    }
+
+    function isValidErrorGroup(g) {
+      return g in ['g1', 'g2', 'g3', 'g4'];
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'xp', 'streak', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'mssv', 'xp', 'streak', 'masteredIds', 'enrolledCourseIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidString(data.displayName, 1, 120)
+        && data.role in ['student', 'lecturer']
+        && (!('mssv' in data) || isValidString(data.mssv, 0, 32))
+        && data.xp is number && data.xp >= 0 && data.xp <= 1000000
+        && data.streak is number && data.streak >= 0 && data.streak <= 10000
+        && (!('masteredIds' in data) || isValidStringList(data.masteredIds, 200))
+        && (!('enrolledCourseIds' in data) || isValidStringList(data.enrolledCourseIds, 50))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Assignment
+    function isValidAssignment(data) {
+      return data.keys().hasAll(['ownerId', 'classId', 'title', 'targetHanzi', 'targetPinyin', 'errorGroup', 'dueDate', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'classId', 'title', 'targetHanzi', 'targetPinyin', 'errorGroup', 'dueDate', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidString(data.classId, 1, 64)
+        && isValidString(data.title, 2, 180)
+        && isValidString(data.targetHanzi, 1, 240)
+        && isValidString(data.targetPinyin, 1, 320)
+        && isValidErrorGroup(data.errorGroup)
+        && isValidString(data.dueDate, 1, 40)
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PronunciationSubmission
+    function isValidSubmission(data) {
+      return data.keys().hasAll(['studentId', 'studentName', 'hanzi', 'pinyin', 'errorGroup', 'overallScore', 'toneScore', 'fluencyScore', 'accuracyScore', 'aiFeedback', 'reviewStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['studentId', 'studentName', 'assignmentId', 'hanzi', 'pinyin', 'errorGroup', 'overallScore', 'toneScore', 'fluencyScore', 'accuracyScore', 'aiFeedback', 'lecturerNote', 'reviewStatus', 'createdAt', 'updatedAt'])
+        && isValidId(data.studentId)
+        && isValidString(data.studentName, 1, 120)
+        && (!('assignmentId' in data) || isValidId(data.assignmentId))
+        && isValidString(data.hanzi, 1, 240)
+        && isValidString(data.pinyin, 1, 320)
+        && isValidErrorGroup(data.errorGroup)
+        && data.overallScore is number && data.overallScore >= 0 && data.overallScore <= 100
+        && data.toneScore is number && data.toneScore >= 0 && data.toneScore <= 100
+        && data.fluencyScore is number && data.fluencyScore >= 0 && data.fluencyScore <= 100
+        && data.accuracyScore is number && data.accuracyScore >= 0 && data.accuracyScore <= 100
+        && isValidString(data.aiFeedback, 1, 2000)
+        && (!('lecturerNote' in data) || isValidString(data.lecturerNote, 0, 1000))
+        && data.reviewStatus in ['pending', 'approved', 'redo']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: Flashcard
+    function isValidFlashcard(data) {
+      return data.keys().hasAll(['ownerId', 'courseId', 'hanzi', 'pinyin', 'hanViet', 'meaning', 'errorGroup', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'courseId', 'hanzi', 'pinyin', 'hanViet', 'meaning', 'exampleZh', 'exampleVi', 'errorGroup', 'createdAt'])
+        && isValidId(data.ownerId)
+        && isValidString(data.courseId, 1, 64)
+        && isValidString(data.hanzi, 1, 32)
+        && isValidString(data.pinyin, 1, 64)
+        && isValidString(data.hanViet, 1, 64)
+        && isValidString(data.meaning, 1, 200)
+        && (!('exampleZh' in data) || isValidString(data.exampleZh, 0, 240))
+        && (!('exampleVi' in data) || isValidString(data.exampleVi, 0, 240))
+        && isValidErrorGroup(data.errorGroup)
+        && data.createdAt is timestamp;
+    }
+
+    // Admins collection (read own doc only, server-managed)
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    // Users collection (PII / progress strictly isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidUserProfile(incoming(), userId)
+        && incoming().role == 'student'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'mssv', 'xp', 'streak', 'masteredIds', 'enrolledCourseIds', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Assignments collection
+    match /assignments/{assignmentId} {
+      allow get: if isSignedIn() && isValidId(assignmentId) && (existing().ownerId == request.auth.uid || existing().status == 'active' || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || resource.data.status == 'active' || isAdmin());
+      allow create: if isVerified()
+        && isValidId(assignmentId)
+        && isValidAssignment(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(assignmentId)
+        && isValidAssignment(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && existing().status != 'archived'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'targetHanzi', 'targetPinyin', 'errorGroup', 'dueDate', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(assignmentId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // Pronunciation Submissions collection
+    match /submissions/{submissionId} {
+      allow get: if isSignedIn() && isValidId(submissionId) && (existing().studentId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.studentId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().studentId == request.auth.uid
+        && incoming().reviewStatus == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().studentId == request.auth.uid
+            && existing().reviewStatus != 'approved'
+            && incoming().reviewStatus == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['overallScore', 'toneScore', 'fluencyScore', 'accuracyScore', 'aiFeedback', 'reviewStatus', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(submissionId);
+    }
+
+    // Flashcards collection
+    match /flashcards/{flashcardId} {
+      allow get: if isSignedIn() && isValidId(flashcardId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerified()
+        && isValidId(flashcardId)
+        && isValidFlashcard(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isVerified()
+        && isValidId(flashcardId)
+        && isValidFlashcard(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin() ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['courseId', 'hanzi', 'pinyin', 'hanViet', 'meaning', 'exampleZh', 'exampleVi', 'errorGroup'])
+          )
+        );
+      allow delete: if isVerified() && isValidId(flashcardId) && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+  }
+}

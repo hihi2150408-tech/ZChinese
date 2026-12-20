@@ -1,0 +1,245 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public profile and learning progress for a lecturer or student in Z-Chinese 3D.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "lecturer"]
+        },
+        "mssv": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "xp": {
+          "type": "number"
+        },
+        "streak": {
+          "type": "number"
+        },
+        "masteredIds": {
+          "type": "array"
+        },
+        "enrolledCourseIds": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "xp", "streak", "createdAt", "updatedAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Pronunciation or shadowing assignment created by a lecturer for a class.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "classId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 180
+        },
+        "targetHanzi": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "targetPinyin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "errorGroup": {
+          "type": "string",
+          "enum": ["g1", "g2", "g3", "g4"]
+        },
+        "dueDate": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "archived"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "classId", "title", "targetHanzi", "targetPinyin", "errorGroup", "dueDate", "status", "createdAt", "updatedAt"]
+    },
+    "PronunciationSubmission": {
+      "title": "PronunciationSubmission",
+      "description": "Student pronunciation recording analysis and lecturer review.",
+      "type": "object",
+      "properties": {
+        "studentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "assignmentId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "hanzi": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "pinyin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "errorGroup": {
+          "type": "string",
+          "enum": ["g1", "g2", "g3", "g4"]
+        },
+        "overallScore": {
+          "type": "number"
+        },
+        "toneScore": {
+          "type": "number"
+        },
+        "fluencyScore": {
+          "type": "number"
+        },
+        "accuracyScore": {
+          "type": "number"
+        },
+        "aiFeedback": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "lecturerNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "reviewStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "redo"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["studentId", "studentName", "hanzi", "pinyin", "errorGroup", "overallScore", "toneScore", "fluencyScore", "accuracyScore", "aiFeedback", "reviewStatus", "createdAt", "updatedAt"]
+    },
+    "Flashcard": {
+      "title": "Flashcard",
+      "description": "3D Chinese flashcard item in a course or personal deck.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "courseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "hanzi": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "pinyin": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "hanViet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "meaning": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "exampleZh": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "exampleVi": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "errorGroup": {
+          "type": "string",
+          "enum": ["g1", "g2", "g3", "g4"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "courseId", "hanzi", "pinyin", "hanViet", "meaning", "errorGroup", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user learning profile, XP, mastered cards, and enrolled courses."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Assignments published by lecturers for Chinese classes."
+    },
+    "/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/PronunciationSubmission" },
+      "description": "Individual student pronunciation evaluations and AI diagnostics."
+    },
+    "/flashcards/{flashcardId}": {
+      "schema": { "$ref": "#/entities/Flashcard" },
+      "description": "Custom 3D flashcards added by lecturers or students."
+    }
+  }
+}

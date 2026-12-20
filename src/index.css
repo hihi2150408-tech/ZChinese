@@ -1,0 +1,263 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Be Vietnam Pro", "Noto Serif SC", "Noto Sans SC", system-ui, -apple-system, sans-serif;
+  --font-hanzi: "Noto Serif SC", "Noto Sans SC", "Songti SC", serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-parchment: #FAF6F0;
+  --color-sand: #EFE6D8;
+  --color-goldBorder: #E5D4B7;
+  --color-crimson: #8C3B3E;
+  --color-crimsonDark: #63262A;
+  --color-terracotta: #C95B0C;
+  --color-amberWarm: #E8821A;
+  --color-jade: #2C8A56;
+  --color-vermilion: #C94E3F;
+  --color-ink: #241E1F;
+  --color-inkMuted: #685A5B;
+}
+
+:root {
+  --bg-parchment: #FAF6F0;
+  --surface-card: rgba(255, 253, 249, 0.94);
+  --border-sand: #EAE0D2;
+  --crimson-start: #9A4244;
+  --crimson-end: #6B292E;
+  --amber-start: #C95B0C;
+  --amber-end: #E8821A;
+  --text-ink: #241E1F;
+  --hero-zalo-url: url("/assets/hero-zalo.webp");
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  body {
+    margin: 0;
+    font-family: var(--font-sans);
+    color: var(--text-ink);
+    background-color: var(--bg-parchment);
+    background-image:
+      linear-gradient(180deg, rgba(250, 246, 240, 0.72) 0%, rgba(250, 246, 240, 0.78) 55%, rgba(246, 239, 229, 0.82) 100%),
+      url("/assets/bg-parchment.jpg");
+    background-size: cover;
+    background-position: center bottom;
+    background-attachment: fixed;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  button, a, select, input, textarea {
+    outline-color: #C95B0C;
+  }
+}
+
+.font-hanzi {
+  font-family: var(--font-hanzi);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Warm parchment cards & gradients */
+.card-warm {
+  background: var(--surface-card);
+  border: 1px solid var(--border-sand);
+  box-shadow: 0 6px 24px rgba(92, 42, 44, 0.06);
+}
+
+.crimson-gradient {
+  background: linear-gradient(135deg, #9B4346 0%, #742D32 55%, #582126 100%);
+}
+
+.amber-gradient {
+  background: linear-gradient(135deg, #C95B0C 0%, #E8821A 100%);
+}
+
+.scroll-backdrop {
+  background-color: #FFFBF4;
+  background-image:
+    linear-gradient(180deg, rgba(255, 252, 247, 0.80) 0%, rgba(255, 250, 242, 0.88) 100%),
+    url("/assets/bg-scroll.jpg");
+  background-size: cover;
+  background-position: center bottom;
+}
+
+.profile-scroll-bg {
+  background-color: #FFFBF4;
+  background-image:
+    linear-gradient(180deg, rgba(255, 252, 247, 0.56) 0%, rgba(255, 250, 243, 0.44) 55%, rgba(250, 242, 230, 0.30) 100%),
+    url("/assets/bg-scroll.jpg");
+  background-size: cover;
+  background-position: center bottom;
+}
+
+.hero-tdmu-bg {
+  background-color: #2B1317;
+  background-image:
+    linear-gradient(90deg, rgba(36, 15, 18, 0.88) 0%, rgba(64, 24, 28, 0.68) 42%, rgba(44, 18, 21, 0.10) 64%, rgba(44, 18, 21, 0.0) 100%),
+    url("/assets/hero-desktop.webp");
+  background-size: cover;
+  background-position: center top;
+  min-height: 252px;
+}
+
+/* Zalo Mini App Mobile Preview Frame */
+body.zalo-mode {
+  background: linear-gradient(135deg, #4B2327 0%, #2C181B 100%);
+  background-attachment: fixed;
+}
+
+body.zalo-mode .zalo-shell-wrapper {
+  padding: 16px 10px 32px;
+}
+
+body.zalo-mode #app-shell {
+  max-width: 404px;
+  margin: 0 auto;
+  border-radius: 36px;
+  border: 8px solid #1E1718;
+  box-shadow: 0 28px 60px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+  background-color: var(--bg-parchment);
+  background-image:
+    linear-gradient(180deg, rgba(250, 246, 240, 0.90) 0%, rgba(250, 246, 240, 0.96) 100%),
+    url("/assets/bg-parchment.jpg");
+  background-size: cover;
+  min-height: 780px;
+  max-height: 840px;
+  display: flex;
+  flex-direction: column;
+}
+
+body.zalo-mode #desktop-sidebar {
+  display: none !important;
+}
+
+body.zalo-mode #zalo-top-bar {
+  display: flex !important;
+}
+
+body.zalo-mode #mobile-bottom-nav {
+  display: flex !important;
+  position: sticky !important;
+  bottom: 0 !important;
+  left: auto !important;
+  right: auto !important;
+}
+
+body.zalo-mode #main-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 14px 14px 24px !important;
+}
+
+body.zalo-mode .zalo-stack {
+  grid-template-columns: 1fr !important;
+}
+
+body.zalo-mode .zalo-col {
+  flex-direction: column !important;
+  align-items: stretch !important;
+}
+
+body.zalo-mode .zalo-no-mt {
+  margin-top: 0 !important;
+}
+
+body.zalo-mode .hide-in-zalo {
+  display: none !important;
+}
+
+body.zalo-mode .hero-tdmu-bg {
+  background-color: #2B1317;
+  background-image:
+    linear-gradient(180deg, rgba(36, 15, 18, 0.0) 0%, rgba(36, 15, 18, 0.06) 24%, rgba(42, 18, 22, 0.72) 52%, rgba(34, 14, 17, 0.90) 100%),
+    var(--hero-zalo-url) !important;
+  background-size: cover !important;
+  background-position: center top !important;
+  background-repeat: no-repeat !important;
+  padding: 125px 16px 18px !important;
+  min-height: 410px !important;
+}
+
+body.zalo-mode .hero-tdmu-bg h2 {
+  font-size: 1.12rem !important;
+  line-height: 1.35 !important;
+}
+
+@media (max-width: 639px) {
+  .hero-tdmu-bg {
+    background-color: #2B1317;
+    background-image:
+      linear-gradient(180deg, rgba(36, 15, 18, 0.0) 0%, rgba(36, 15, 18, 0.06) 24%, rgba(42, 18, 22, 0.72) 52%, rgba(34, 14, 17, 0.90) 100%),
+      var(--hero-zalo-url) !important;
+    background-size: cover !important;
+    background-position: center top !important;
+    background-repeat: no-repeat !important;
+    padding-top: 125px !important;
+    min-height: 410px !important;
+  }
+}
+
+/* Transcript Syllable Tokens */
+.tok-ok {
+  color: #1E7A48;
+  background: rgba(44, 138, 86, 0.12);
+  border-bottom: 2px solid #2C8A56;
+}
+
+.tok-warn {
+  color: #B45309;
+  background: rgba(232, 130, 26, 0.15);
+  border-bottom: 2px solid #D97706;
+}
+
+.tok-err {
+  color: #B91C1C;
+  background: rgba(201, 78, 63, 0.15);
+  border-bottom: 2px solid #C94E3F;
+}
+
+.tok-neu {
+  color: #3B3132;
+}
+
+/* Audio Waveform Bars & Recording Pulse */
+.wave-bar {
+  transition: height 0.18s ease, background-color 0.2s ease;
+}
+
+@keyframes recPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(201, 78, 63, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 14px rgba(201, 78, 63, 0);
+  }
+}
+
+.rec-pulse {
+  animation: recPulse 1.4s infinite;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(140, 59, 62, 0.25);
+  border-radius: 99px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 59, 62, 0.45);
+}
